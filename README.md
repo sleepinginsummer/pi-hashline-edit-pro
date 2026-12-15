@@ -289,6 +289,8 @@ The same safety machinery as `replace` applies to both tools: undo is saved befo
 
 `grep` is an anchored search backed by ripgrep, registered under pi's own `grep` name. It is enabled by default; turn Anchor grep off in `/hashline-config` (or set `anchorGrepEnabled` to `false` in the config file) to register pi's plain `grep` in its place.
 
+同时安装支持联动的 pi-fff 后，`grep_ff` 和可选的 `multi_grep_ff` 通过 Pi 的 `pi-hashline-edit-pro:search-anchors:v1` 事件获取本会话的锚点处理函数。它按磁盘原文逐行核对命中和上下文，沿用 `grep` 的登记和编辑校验。未完整匹配、解码有损或含单独 CR 换行的行不发锚点。关闭 Anchor grep 或切到禁用 hashline 的模型后，FFF 仍能搜索，只显示普通行。
+
 Every matching line is returned as `lineNumber:│ anchor│content` and each requested context line as `lineNumber-│ anchor│content`, so the `:`/`-` gutter always tells a hit from a context row. The `anchor│content` part is served exactly like `read` output, so you can target it with `replace` or `insert` without a separate `read`; the line-number gutter and `=== path ===` header give filename and line for navigation.
 
 | Field | Description |

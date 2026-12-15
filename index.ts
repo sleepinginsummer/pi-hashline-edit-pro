@@ -6,6 +6,7 @@ import { regReplace } from "./src/replace.ts";
 import { regInsert } from "./src/insert.ts";
 import { regCopy, regMove } from "./src/copy-move.ts";
 import { regGrep, regVanillaGrep } from "./src/grep.ts";
+import { serveSearchAnchors } from "./src/search-anchors.ts";
 import { regUndo, clearUndo } from "./src/replace-undo.ts";
 import { regRead, fmtReadPreview } from "./src/read.ts";
 import { regOutline } from "./src/outline-tool.ts";
@@ -95,6 +96,10 @@ export default function (pi: ExtensionAPI): void {
   const baseAnchorTools = new Set<string>();
   let gateApplied = false;
   const pendingRegistrySessions: PendingRegistrySession[] = [];
+
+  pi.events?.on("pi-hashline-edit-pro:search-anchors:v1", (provide) => {
+    if (grepFlavor === "anchored" && typeof provide === "function") provide(serveSearchAnchors);
+  });
 
   function setAnchorToolEnabled(tools: readonly string[], enabled: boolean): void {
     const active = pi.getActiveTools();

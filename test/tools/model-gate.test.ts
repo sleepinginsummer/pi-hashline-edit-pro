@@ -39,6 +39,24 @@ function modelSelect(model: unknown, previousModel: unknown) {
 }
 
 describe("disableOnModels gate", () => {
+  it.each([true, false])("外部搜索跟随模型限制和 Anchor grep 开关（%s）", async (anchorGrepEnabled) => {
+    await withTempDir("model-gate-search-", async (dir) => {
+      await writeConfig(dir, { anchorGrepEnabled, disableOnModels: ["openai/*"] });
+      const { pi, handlers } = makePiStub(ANCHOR_TOOLS);
+      const bus = new Map<string, (provide: (fn: unknown) => void) => void>();
+      pi.events = { on: bus.set.bind(bus) };
+      register(pi);
+      const request = bus.get("pi-hashline-edit-pro:search-anchors:v1")!;
+      const provide = vi.fn();
+      await handlers.get("session_start")!({}, sessionContext(dir, OPENAI));
+      request(provide);
+      expect(provide).not.toHaveBeenCalled();
+      await handlers.get("model_select")!(modelSelect(ANTHROPIC, OPENAI), sessionContext(dir, ANTHROPIC));
+      request(provide);
+      expect(provide).toHaveBeenCalledTimes(anchorGrepEnabled ? 1 : 0);
+      await handlers.get("session_shutdown")!({}, sessionContext(dir, ANTHROPIC));
+    });
+  });
   it("removes read for a matching model when readOnDisabledModels is remove", async () => {
     await withTempDir("model-gate-off-", async (dir) => {
       await writeConfig(dir, { autoRead: true, anchorGrepEnabled: true, disableOnModels: ["openai/*"], readOnDisabledModels: "remove" });
