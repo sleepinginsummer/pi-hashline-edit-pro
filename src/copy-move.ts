@@ -29,6 +29,7 @@ import { getDiffContextLines } from "./config.ts";
 import { resolveInCwd, writeAtomic } from "./fs-write.ts";
 import { restoreEndings, type LineEnding } from "./normalize.ts";
 import { applyEndingOverrides, endingsForRange, joinSeparators, separatorsForSpans } from "./line-endings.ts";
+import { getTransferGuard, type TransferGuard } from "./transfer-guard.ts";
 import { saveUndo, type UndoEntry } from "./replace-undo.ts";
 import { buildChanged, buildMetrics, type TResult } from "./replace-response.ts";
 import { servedHashesFromDiff, serveRows } from "./served.ts";
@@ -219,6 +220,7 @@ interface CrossTransferPreparation {
   anchorCarry?: number;
   endingOverrides: (LineEnding | undefined)[];
   sourceEdit?: HTEdit;
+  sourceLines: string[];
 }
 
 async function prepareCrossTransfer(input: {
@@ -319,14 +321,14 @@ async function prepareCrossTransfer(input: {
       ? offsetEndings(1, sourceEndings)
       : sourceEndings;
   if (kind === "copy") {
-    return { sourcePreload, destinationPreload, sourceDisplay, destinationDisplay, destinationEdit, destinationFolded, ...(destinationFolded === 1 ? { anchorCarry: anchorCarryIndex(refs.direction, moved.length) } : {}), endingOverrides };
+    return { sourcePreload, destinationPreload, sourceDisplay, destinationDisplay, destinationEdit, destinationFolded, ...(destinationFolded === 1 ? { anchorCarry: anchorCarryIndex(refs.direction, moved.length) } : {}), sourceLines: moved, endingOverrides };
   }
   const sourceEdit: HTEdit = {
     remove_from: sourcePreload.fileHashes[sourceStart - 1]!,
     remove_to: sourcePreload.fileHashes[sourceEnd - 1]!,
     text: [],
   };
-  return { sourcePreload, destinationPreload, sourceDisplay, destinationDisplay, destinationEdit, destinationFolded, ...(destinationFolded === 1 ? { anchorCarry: anchorCarryIndex(refs.direction, moved.length) } : {}), sourceEdit, endingOverrides };
+  return { sourcePreload, destinationPreload, sourceDisplay, destinationDisplay, destinationEdit, destinationFolded, ...(destinationFolded === 1 ? { anchorCarry: anchorCarryIndex(refs.direction, moved.length) } : {}), sourceEdit, sourceLines: moved, endingOverrides };
 }
 
 function pairEntry(pipe: PipelineResult, separators: LineEnding[] | undefined): UndoEntry {
@@ -568,6 +570,20 @@ async function queuedEditPair<T>(
   });
 }
 
+function assertTransferGuard(guard: TransferGuard | undefined, ctx: unknown, prepared: CrossTransferPreparation): void {
+  if (!guard) return;
+  const sourcePath = prepared.sourcePreload.absolutePath;
+  const destinationPath = prepared.destinationPreload.absolutePath;
+  if (sourcePath === destinationPath) return;
+  let reason: string | undefined | void;
+  try {
+    reason = guard(ctx, { sourcePath, destinationPath, sourceLines: prepared.sourceLines });
+  } catch {
+    throw new Error("pi-secret: copy/move credential check failed closed");
+  }
+  if (typeof reason === "string" && reason.length > 0) throw new Error(reason);
+}
+
 async function executeCrossFile(
   kind: TransferKind,
   refs: TransferRefs,
@@ -575,10 +591,13 @@ async function executeCrossFile(
   sourcePath: string,
   destinationPath: string,
   cwd: string,
+  guard: TransferGuard | undefined,
+  ctx: unknown,
   signal?: AbortSignal,
 ): Promise<TResult> {
   return queuedEditPair(sourcePath, destinationPath, cwd, signal, async (source, destination) => {
     const prepared = await prepareCrossTransfer({ kind, refs, sourcePath, destinationPath, cwd, signal, noPersist: false });
+    assertTransferGuard(guard, ctx, prepared);
     const destinationPipe = await execPipeline(destinationPath, prepared.destinationEdit, cwd, {
       accessMode: constants.R_OK | constants.W_OK,
       signal,
@@ -678,6 +697,8 @@ async function executeBatchCrossCopy(
   destinationPath: string,
   mutationTargetPath: string,
   cwd: string,
+  guard: TransferGuard | undefined,
+  ctx: unknown,
   signal?: AbortSignal,
 ): Promise<TResult> {
   const destinationBase = await ensureBatchBase({ member, targetPath: destinationPath, mutationTargetPath, cwd, signal });
@@ -700,6 +721,7 @@ async function executeBatchCrossCopy(
       destinationServed: batchServedFor(member),
       destinationPreload: preloadFromBase(destinationBase),
     });
+    assertTransferGuard(guard, ctx, prepared);
   } catch (error) {
     noteBatchFailure(member, error);
     throw error;
@@ -736,6 +758,8 @@ async function executeBatchCrossMove(
   destinationPath: string,
   mutationTargetPath: string,
   cwd: string,
+  guard: TransferGuard | undefined,
+  ctx: unknown,
   signal?: AbortSignal,
 ): Promise<TResult> {
   const destinationBase = await ensureBatchBase({ member, targetPath: destinationPath, mutationTargetPath, cwd, signal });
@@ -755,6 +779,7 @@ async function executeBatchCrossMove(
       destinationPreload: preloadFromBase(destinationBase),
       destinationServed: batchServedFor(member),
     });
+    assertTransferGuard(guard, ctx, prepared);
     sourcePipe = await execPipeline(sourcePath, prepared.sourceEdit!, cwd, {
       accessMode: constants.R_OK | constants.W_OK,
       signal,
@@ -936,7 +961,7 @@ export function buildTransferToolSchema(requirePath: boolean): typeof transferTo
 
 type TransferToolDef = ToolDefinition<any, ReplaceDetails, RRState> & { renderShell?: "default" | "self" };
 
-export function buildTransferToolDef(kind: TransferKind, flags: EditToolFlags = DEFAULT_EDIT_FLAGS): TransferToolDef {
+export function buildTransferToolDef(kind: TransferKind, flags: EditToolFlags = DEFAULT_EDIT_FLAGS, resolveGuard?: () => TransferGuard | undefined): TransferToolDef {
   const prompted = withTransferPrompts(
     {
       description: loadP(`../tool-prompts/${kind}.md`),
@@ -970,6 +995,7 @@ export function buildTransferToolDef(kind: TransferKind, flags: EditToolFlags = 
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       return withStructuredErrors(signal, { diff: "" }, () => withAnchorSession(ctx, async () => {
         const canonical = normReq(params);
+        const guard = resolveGuard?.();
         assertTransferReq(canonical);
         const req = canonical;
         const member = batchMemberFor(_toolCallId);
@@ -1041,20 +1067,20 @@ export function buildTransferToolDef(kind: TransferKind, flags: EditToolFlags = 
         if (member) {
           return queuedEdit(destinationPath, ctx.cwd, signal, async (_absolutePath, mutationTargetPath) => {
             return kind === "copy"
-              ? executeBatchCrossCopy(member, refs, warnings, sourcePath, destinationPath, mutationTargetPath, ctx.cwd, signal)
-              : executeBatchCrossMove(member, refs, warnings, sourcePath, destinationPath, mutationTargetPath, ctx.cwd, signal);
+              ? executeBatchCrossCopy(member, refs, warnings, sourcePath, destinationPath, mutationTargetPath, ctx.cwd, guard, ctx, signal)
+              : executeBatchCrossMove(member, refs, warnings, sourcePath, destinationPath, mutationTargetPath, ctx.cwd, guard, ctx, signal);
           });
         }
-        return executeCrossFile(kind, refs, warnings, sourcePath, destinationPath, ctx.cwd, signal);
+        return executeCrossFile(kind, refs, warnings, sourcePath, destinationPath, ctx.cwd, guard, ctx, signal);
       }));
     },
   };
 }
 
 export function regCopy(pi: ExtensionAPI, flags: EditToolFlags = DEFAULT_EDIT_FLAGS): void {
-  pi.registerTool(buildTransferToolDef("copy", flags));
+  pi.registerTool(buildTransferToolDef("copy", flags, () => getTransferGuard(pi)));
 }
 
 export function regMove(pi: ExtensionAPI, flags: EditToolFlags = DEFAULT_EDIT_FLAGS): void {
-  pi.registerTool(buildTransferToolDef("move", flags));
+  pi.registerTool(buildTransferToolDef("move", flags, () => getTransferGuard(pi)));
 }

@@ -39,7 +39,7 @@ import {
 } from "./src/config.ts";
 import { loadHashStore } from "./src/hash-store.ts";
 import { pruneHashStoreOnStartup } from "./src/startup-maintenance.ts";
-import { type AnchorSessionContext, initRegistry, gcRegistrySidecars, clearRegistry, freeAnchors, freeAnchorsForPaths, sessionKeyFor, sessionContextReadable, withAnchorSession, releaseRegistrySession, formatAnchorReclaimNotice, takeReclaimedPaths } from "./src/anchor-registry.ts";
+import { type AnchorSessionContext, initRegistry, gcRegistrySidecars, clearRegistry, freeAnchors, freeAnchorsForPaths, sessionKeyFor, sessionContextReadable, withAnchorSession, releaseRegistrySession, formatAnchorReclaimNotice, takeReclaimedPaths, ANCHOR_TARGET_PROVIDER, ANCHOR_TARGET_PROVIDER_KEY } from "./src/anchor-registry.ts";
 import { serveRows } from "./src/served.ts";
 import { finalizeTurn, planAssistantMessage } from "./src/batch.ts";
 import { currentEditFlags, editToolEnabled } from "./src/edit-common.ts";
@@ -99,6 +99,10 @@ export default function (pi: ExtensionAPI): void {
 
   pi.events?.on("pi-hashline-edit-pro:search-anchors:v1", (provide) => {
     if (grepFlavor === "anchored" && typeof provide === "function") provide(serveSearchAnchors);
+  });
+
+  pi.events?.on(ANCHOR_TARGET_PROVIDER_KEY, (provide) => {
+    if (typeof provide === "function") provide(ANCHOR_TARGET_PROVIDER);
   });
 
   function setAnchorToolEnabled(tools: readonly string[], enabled: boolean): void {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { sessionClaimsDir } from "./paths.ts";
+import { normalizeAnchorRef } from "./anchor-ref.ts";
 import { contentChecksum } from "./hashline/hasher.ts";
 import { ANCHOR_COUNT, HASH_RE, anchorAt } from "./hashline/alphabet.ts";
 import { HASH_PROBE_STRIDE, MAX_HASH_LINES } from "./hashline/hash.ts";
@@ -1175,3 +1176,37 @@ export async function gcRegistrySidecars(): Promise<void> {
     }
   }
 }
+
+export const ANCHOR_TARGET_PROVIDER_KEY = "pi-hashline-edit-pro:anchor-targets:v1";
+
+export interface AnchorPathTarget {
+  path: string;
+}
+
+export interface AnchorTargetProvider {
+  readonly version: 1;
+  resolvePaths(scope: string, anchors: readonly unknown[]): Array<AnchorPathTarget | undefined>;
+}
+
+export function sessionKeyForScope(scope: string): string {
+  return scope.startsWith("ephemeral:") ? scope : sidecarKeyFor(scope);
+}
+
+function ownedAnchorForScope(scope: string, rawAnchor: unknown): OwnedAnchor | undefined {
+  const anchor = normalizeAnchorRef(rawAnchor);
+  if (!anchor) return undefined;
+  const state = registries.get(sessionKeyForScope(scope));
+  return state?.owned.get(anchor);
+}
+
+export function resolveAnchorPathsForScope(scope: string, anchors: readonly unknown[]): Array<AnchorPathTarget | undefined> {
+  return anchors.map((raw) => {
+    const owner = ownedAnchorForScope(scope, raw);
+    return owner ? { path: owner.path } : undefined;
+  });
+}
+
+export const ANCHOR_TARGET_PROVIDER: AnchorTargetProvider = {
+  version: 1,
+  resolvePaths: resolveAnchorPathsForScope,
+};
